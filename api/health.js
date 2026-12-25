@@ -10,7 +10,8 @@ export default createApiHandler(() => {
       dataset_loaded: true,
       dataset_version: index.dataset_version,
       total_problems: index.total_problems,
-      integrity: index.integrity
+      integrity: index.integrity,
+      catalog_quality: index.catalog_quality
     }
   };
 }, 'public, max-age=60, s-maxage=300');

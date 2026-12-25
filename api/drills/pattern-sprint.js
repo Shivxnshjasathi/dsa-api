@@ -51,16 +51,34 @@ export default createApiHandler(req => {
   if (topic && pattern) candidates = candidates.filter(problem => problem.primary_pattern === pattern);
   if (difficulty) candidates = candidates.filter(problem => problem.difficulty === difficulty);
   candidates = candidates.filter(problem => !solved.has(problem.id));
-  const selected = seededShuffle(candidates, seed).slice(0, count);
+  const completeCandidates = candidates.filter(problem => problem.has_statement);
+  const incompleteCandidates = candidates.filter(problem => !problem.has_statement);
+  const selected = [
+    ...seededShuffle(completeCandidates, seed),
+    ...seededShuffle(incompleteCandidates, `${seed}:incomplete`)
+  ].slice(0, count);
   const taxonomy = index.pattern_taxonomy;
+  const relatedMap = new Map();
+  for (const [left, right] of index.related_pattern_pairs ?? []) {
+    if (!relatedMap.has(left)) relatedMap.set(left, []);
+    if (!relatedMap.has(right)) relatedMap.set(right, []);
+    relatedMap.get(left).push(right);
+    relatedMap.get(right).push(left);
+  }
   const items = selected.map(problem => {
     const correct = taxonomy.find(entry => entry.id === problem.primary_pattern);
-    const correctIndex = taxonomy.findIndex(entry => entry.id === problem.primary_pattern);
-    const distractors = [];
-    for (let offset = 1; offset < taxonomy.length && distractors.length < 3; offset += 1) {
-      const option = taxonomy[(correctIndex + offset) % taxonomy.length];
-      distractors.push({ id: option.id, label: option.label });
-    }
+    const relatedIds = relatedMap.get(problem.primary_pattern) ?? [];
+    const relatedEntries = relatedIds
+      .map(id => index.patternsById.get(id))
+      .filter(Boolean);
+    const otherEntries = taxonomy.filter(
+      entry => entry.id !== problem.primary_pattern && !relatedIds.includes(entry.id)
+    );
+    const shuffledRelated = seededShuffle(relatedEntries, `${seed}:${problem.id}:related`);
+    const shuffledOthers = seededShuffle(otherEntries, `${seed}:${problem.id}:others`);
+    const distractors = [...shuffledRelated.slice(0, 2), ...shuffledOthers]
+      .slice(0, 3)
+      .map(option => ({ id: option.id, label: option.label }));
     return {
       id: problem.id,
       title: problem.title,

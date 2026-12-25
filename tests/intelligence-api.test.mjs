@@ -211,3 +211,119 @@ test('API rejects non-GET methods and invalid solved IDs with error envelopes', 
   assert.equal(bitmask.body.ok, true);
   assert.equal(bitmask.body.data.solved_count, 1);
 });
+
+test('missing-description problems return YouTube walkthrough link and Markdown fallback', async () => {
+  const index = loadIndex();
+  const missingProblem = index.problems.find(problem => !problem.has_statement);
+  assert.ok(missingProblem, 'Expected at least one missing-statement problem in catalog');
+
+  const response = await invoke(
+    problemDetailHandler,
+    `/api/problems/${missingProblem.id}`,
+    { id: String(missingProblem.id) }
+  );
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.data.has_statement, false);
+  assert.ok(response.body.data.youtube_url.startsWith('https://www.youtube.com/results?search_query='));
+  assert.ok(response.body.data.leetcode_url.includes(`/problems/${missingProblem.slug}/`));
+  assert.ok(response.body.data.statementMd.includes(response.body.data.youtube_url));
+  assert.ok(response.body.data.statementMd.includes('YouTube'));
+
+  const completeProblem = index.problems.find(problem => problem.has_statement);
+  const completeRes = await invoke(
+    problemDetailHandler,
+    `/api/problems/${completeProblem.id}`,
+    { id: String(completeProblem.id) }
+  );
+  assert.equal(completeRes.body.data.has_statement, true);
+  assert.ok(completeRes.body.data.youtube_url.startsWith('https://www.youtube.com/results?search_query='));
+  assert.ok(!completeRes.body.data.statementMd.includes('Description not bundled locally'));
+});
+
+test('quality sorting, filtering, daily, random, pattern sprint, and ETag/304 work properly', async () => {
+  const index = loadIndex();
+
+  // Default /api/problems sorts by quality descending and supports has_statement & has_judge filters
+  const qualityList = await invoke(
+    problemsHandler,
+    '/api/problems?limit=5&fields=id,title,quality_score,has_statement,youtube_url'
+  );
+  assert.equal(qualityList.statusCode, 200);
+  assert.equal(qualityList.body.data.filters.sort, 'quality');
+  const scores = qualityList.body.data.problems.map(item => item.quality_score);
+  assert.ok(scores[0] >= scores[scores.length - 1]);
+  assert.ok(qualityList.body.data.problems.every(item => item.has_statement === true));
+  assert.ok(qualityList.body.data.problems.every(item => item.youtube_url.startsWith('https://www.youtube.com/')));
+
+  const judgedOnly = await invoke(problemsHandler, '/api/problems?has_judge=true&limit=50&fields=id,has_python_judge');
+  assert.equal(judgedOnly.statusCode, 200);
+  assert.ok(judgedOnly.body.data.total > 0);
+  assert.ok(judgedOnly.body.data.problems.every(item => item.has_python_judge === true));
+
+  const badSort = await invoke(problemsHandler, '/api/problems?sort=invalid');
+  assert.equal(badSort.statusCode, 400);
+  assert.equal(badSort.body.error.code, 'INVALID_SORT');
+
+  // /api/daily selects complete-statement problems
+  const daily = await invoke(dailyHandler, '/api/daily');
+  assert.equal(index.byId.get(daily.body.data.problem.id).has_statement, true);
+  if (daily.body.data.hard_bonus) {
+    assert.equal(index.byId.get(daily.body.data.hard_bonus.id).has_statement, true);
+  }
+
+  // Pattern sprint uses complete problems and includes related-pattern distractors
+  const sprint = await invoke(patternSprintHandler, '/api/drills/pattern-sprint?topic=dp&count=5&seed=quality-test');
+  assert.equal(sprint.statusCode, 200);
+  assert.ok(sprint.body.data.items.every(item => index.byId.get(item.id).has_statement));
+  assert.ok(
+    sprint.body.data.items.every(item => item.options.some(option => option.id === 'graphs')),
+    'DP pattern sprint items should include related pattern "graphs" as a realistic distractor'
+  );
+
+  // /api/health reports catalog_quality and emits ETag + 304 Not Modified on If-None-Match
+  const health = await invoke(healthHandler, '/api/health');
+  assert.equal(health.statusCode, 200);
+  assert.ok(health.body.data.catalog_quality.with_statement > 3000);
+  assert.ok(health.body.data.catalog_quality.missing_statement > 600);
+  assert.equal(health.headers['X-Content-Type-Options'], 'nosniff');
+  assert.ok(health.headers.ETag);
+
+  const notModifiedRes = responseMock();
+  await healthHandler(
+    { method: 'GET', url: '/api/health', query: {}, headers: { 'if-none-match': health.headers.ETag } },
+    notModifiedRes
+  );
+  assert.equal(notModifiedRes.statusCode, 304);
+  assert.equal(notModifiedRes.ended, true);
+});
+
+test('seeded /api/random keeps a stable complete-first sequence across page-size changes', async () => {
+  const { default: randomHandler } = await import('../api/random.js');
+  const firstPage = await invoke(
+    randomHandler,
+    '/api/random?pattern=tries&difficulty=Easy&seed=page-size-test&count=3&offset=0'
+  );
+  assert.equal(firstPage.statusCode, 200);
+  const secondPage = await invoke(
+    randomHandler,
+    `/api/random?pattern=tries&difficulty=Easy&seed=page-size-test&count=10&offset=${firstPage.body.data.nextOffset}`
+  );
+  assert.equal(secondPage.statusCode, 200);
+  const combined = [...firstPage.body.data.problems, ...secondPage.body.data.problems];
+  const slugs = combined.map(item => item.slug);
+  assert.equal(new Set(slugs).size, slugs.length, 'Changing count across pages must not repeat problems');
+});
+
+test('pattern sprint exhausts all complete candidates before using incomplete fillers', async () => {
+  const index = loadIndex();
+  const easyTries = (index.byPattern.get('tries') ?? []).filter(problem => problem.difficulty === 'Easy');
+  const completeEasyTries = easyTries.filter(problem => problem.has_statement).length;
+  const requested = Math.min(easyTries.length, completeEasyTries + 1);
+  const sprint = await invoke(
+    patternSprintHandler,
+    `/api/drills/pattern-sprint?pattern=tries&difficulty=Easy&count=${requested}&seed=quality-test`
+  );
+  assert.equal(sprint.statusCode, 200);
+  const returnedComplete = sprint.body.data.items.filter(item => index.byId.get(item.id).has_statement).length;
+  assert.equal(returnedComplete, completeEasyTries);
+});

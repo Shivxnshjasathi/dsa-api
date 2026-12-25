@@ -7,6 +7,7 @@ import {
   parseFields,
   parseInteger,
   parseSolvedSet,
+  parseSort,
   resolvePattern,
   resolveTopic,
   selectProblems
@@ -21,7 +22,8 @@ const selectableFields = new Set([
   ...defaultFields,
   'source_id', 'sub_patterns', 'pattern_tags', 'acceptance_rate',
   'has_python_judge', 'verification_status', 'data_quality_status',
-  'quality_flags', 'smart_context', 'detail_path'
+  'quality_flags', 'has_statement', 'quality_score', 'youtube_url',
+  'leetcode_url', 'smart_context', 'detail_path'
 ]);
 
 export function decodeCursor(value, filterSignature) {
@@ -66,6 +68,11 @@ export default createApiHandler(req => {
   if (search.length > 100) throw new ApiError(400, 'INVALID_SEARCH', '"search" must be 100 characters or fewer.');
   const limit = parseInteger(getQuery(req, 'limit'), 'limit', { min: 1, max: 100, fallback: 20 });
   const excludeSolved = parseBoolean(getQuery(req, 'exclude_solved'), 'exclude_solved');
+  const hasStatementRaw = getQuery(req, 'has_statement');
+  const hasStatement = hasStatementRaw === null ? null : parseBoolean(hasStatementRaw, 'has_statement');
+  const hasJudgeRaw = getQuery(req, 'has_judge');
+  const hasJudge = hasJudgeRaw === null ? null : parseBoolean(hasJudgeRaw, 'has_judge');
+  const sort = parseSort(getQuery(req, 'sort'));
   const solved = parseSolvedSet(req, index);
   const selectedFields = parseFields(req, selectableFields);
   const fields = selectedFields ?? new Set(defaultFields);
@@ -75,6 +82,9 @@ export default createApiHandler(req => {
     difficulty,
     search: search.toLowerCase(),
     excludeSolved,
+    hasStatement,
+    hasJudge,
+    sort,
     solved: excludeSolved ? [...solved].sort((a, b) => a - b) : []
   });
   const filterSignature = createHash('sha256').update(filter).digest('base64url');
@@ -85,7 +95,10 @@ export default createApiHandler(req => {
     difficulty,
     search,
     solved,
-    excludeSolved
+    excludeSolved,
+    hasStatement,
+    hasJudge,
+    sort
   });
   const page = candidates.slice(offset, offset + limit);
   const nextOffset = offset + page.length;
@@ -100,7 +113,10 @@ export default createApiHandler(req => {
         pattern,
         difficulty,
         search: search || null,
-        exclude_solved: excludeSolved
+        exclude_solved: excludeSolved,
+        has_statement: hasStatement,
+        has_judge: hasJudge,
+        sort
       },
       problems: page.map(problem => compactProblem(problem, fields))
     },

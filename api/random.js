@@ -85,6 +85,12 @@ export default createApiHandler(req => {
         (allowedDifficulties ? [...allowedDifficulties] : ['Easy', 'Medium', 'Hard'])
           .flatMap(level => index.byPatternDifficulty.get(`${patternId}:${level}`) ?? [])
       );
+  const includeIncompleteRaw = getQuery(req, 'include_incomplete');
+  const includeIncomplete = includeIncompleteRaw === 'true' || includeIncompleteRaw === '1';
+  if (includeIncompleteRaw !== null && !['true', 'false', '1', '0'].includes(includeIncompleteRaw)) {
+    throw new ApiError(400, 'INVALID_QUERY', '"include_incomplete" must be true or false.');
+  }
+
   const excluded = new Set(excludedSlugs);
   const pool = matching.filter(problem => !excluded.has(problem.slug));
   let selected;
@@ -92,20 +98,34 @@ export default createApiHandler(req => {
   let hasMore;
   if (seed) {
     const ordered = [...pool].sort((a, b) =>
-      hashSeed(seed, a.slug) - hashSeed(seed, b.slug) || a.slug.localeCompare(b.slug)
+      (!includeIncomplete ? Number(b.has_statement) - Number(a.has_statement) : 0) ||
+      hashSeed(seed, a.slug) - hashSeed(seed, b.slug) ||
+      a.slug.localeCompare(b.slug)
     );
     selected = ordered.slice(offset, offset + count);
     const pageEnd = offset + selected.length;
     hasMore = pageEnd < ordered.length;
     if (hasMore) nextOffset = pageEnd;
   } else {
-    selected = [...pool];
-    const resultCount = Math.min(count, selected.length);
-    for (let cursor = 0; cursor < resultCount; cursor += 1) {
-      const swapIndex = cursor + Math.floor(Math.random() * (selected.length - cursor));
-      [selected[cursor], selected[swapIndex]] = [selected[swapIndex], selected[cursor]];
+    const shuffleTake = (items, limit) => {
+      const copy = [...items];
+      const take = Math.min(limit, copy.length);
+      for (let cursor = 0; cursor < take; cursor += 1) {
+        const swapIndex = cursor + Math.floor(Math.random() * (copy.length - cursor));
+        [copy[cursor], copy[swapIndex]] = [copy[swapIndex], copy[cursor]];
+      }
+      return copy.slice(0, take);
+    };
+    if (includeIncomplete) {
+      selected = shuffleTake(pool, count);
+    } else {
+      const completePool = pool.filter(problem => problem.has_statement);
+      const incompletePool = pool.filter(problem => !problem.has_statement);
+      selected = [
+        ...shuffleTake(completePool, count),
+        ...shuffleTake(incompletePool, Math.max(0, count - completePool.length))
+      ];
     }
-    selected = selected.slice(0, resultCount);
     hasMore = selected.length < pool.length;
   }
 

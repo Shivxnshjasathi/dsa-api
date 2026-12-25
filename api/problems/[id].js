@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadIndex } from '../../lib/index-store.mjs';
+import { buildMissingStatementFallbackMd } from '../../lib/problem-enrichment.mjs';
 import { getRouteParam, parseFields } from '../../lib/query.mjs';
 import { ApiError, createApiHandler } from '../../lib/response.mjs';
 
@@ -27,8 +28,20 @@ export default createApiHandler(req => {
     throw new ApiError(503, 'DETAIL_UNAVAILABLE', 'Problem detail is unavailable.');
   }
 
+  const rawStatement = typeof detail.statementMd === 'string' ? detail.statementMd.trim() : '';
+  const hasStatementText = rawStatement.length > 0;
+  const patternLabel = index.patternsById.get(problem.primary_pattern)?.label ?? problem.primary_pattern;
+  const statementMd = hasStatementText
+    ? detail.statementMd
+    : buildMissingStatementFallbackMd(problem, {
+        youtubeUrl: problem.youtube_url,
+        leetcodeUrl: problem.leetcode_url,
+        patternLabel
+      });
+
   const enriched = {
     ...detail,
+    statementMd,
     id: problem.id,
     source_id: problem.source_id,
     primary_pattern: problem.primary_pattern,
@@ -36,6 +49,10 @@ export default createApiHandler(req => {
     difficulty_score: problem.difficulty_score,
     estimated_minutes: problem.estimated_minutes,
     interview_frequency: problem.interview_frequency,
+    has_statement: hasStatementText,
+    quality_score: problem.quality_score,
+    youtube_url: problem.youtube_url,
+    leetcode_url: problem.leetcode_url,
     smart_context: problem.smart_context
   };
   const allowedFields = new Set(Object.keys(enriched));

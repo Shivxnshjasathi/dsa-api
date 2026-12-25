@@ -29,11 +29,20 @@ function summary(problem) {
 export default createApiHandler(() => {
   const index = loadIndex();
   const date = utcDate();
-  const problem = index.problems[hashDate(date) % index.total_problems];
-  const hardProblems = (index.byPattern.get(problem.primary_pattern) ?? [])
+  const completeProblems = index.problems.filter(candidate => candidate.has_statement);
+  const highQualityPool = completeProblems.filter(candidate => candidate.quality_score >= 55);
+  const dailyPool = highQualityPool.length
+    ? highQualityPool
+    : completeProblems.length
+      ? completeProblems
+      : index.problems;
+  const problem = dailyPool[hashDate(date) % dailyPool.length];
+  const patternHards = (index.byPattern.get(problem.primary_pattern) ?? [])
     .filter(candidate => candidate.difficulty === 'Hard' && candidate.id !== problem.id);
-  const hardBonus = hardProblems.length
-    ? hardProblems[hashDate(`${date}:hard`) % hardProblems.length]
+  const completeHards = patternHards.filter(candidate => candidate.has_statement);
+  const hardPool = completeHards.length ? completeHards : patternHards;
+  const hardBonus = hardPool.length
+    ? hardPool[hashDate(`${date}:hard`) % hardPool.length]
     : null;
   return {
     count: hardBonus ? 2 : 1,
